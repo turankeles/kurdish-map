@@ -141,7 +141,13 @@ function unitStyle(f) {
   return {fillColor: "#fff", fillOpacity: 0, color: "#8c8c8c", weight: 0};
 }
 
-const map = L.map("map", {zoomControl: true, attributionControl: false});
+const map = L.map("map", {
+  zoomControl: true,
+  attributionControl: false,
+  zoomSnap: 0.25,
+  zoomDelta: 0.25,
+  wheelPxPerZoomLevel: 180
+});
 map.fitBounds(DATA.bounds, {padding: [8, 8]});
 
 L.geoJSON(DATA.neighbors, {
