@@ -31,21 +31,23 @@
   }
   .box { display:inline-block; width:13px; height:13px; border:1px solid #333; margin-right:4px; }
   .leaflet-container { background:#fff; }
-  .leaflet-div-icon { background:transparent !important; border:none !important; }
-  .label-hit { pointer-events:auto; cursor:grab; display:inline-block; }
-  .place-label { font-size:11px; font-weight:700; color:#000; white-space:nowrap; padding:2px 4px; }
-  .place-label.sel { background:#ffffcc; outline:1px solid #c00000; }
-  .country-label { font-size:15px; font-weight:700; color:#000; opacity:0.55;
-                   white-space:nowrap; padding:2px 4px; }
-  .neighbor-label { font-size:11px; font-weight:700; color:#000; opacity:0.45;
-                    white-space:nowrap; padding:2px 4px; }
-  .water-label { font-size:11px; font-weight:700; font-style:italic; color:#08519c;
-                 white-space:nowrap; padding:2px 4px; }
-  .star-mark { font-size:22px; line-height:24px; color:#000; width:28px; height:28px;
-               text-align:center; }
-  .title-label { font-size:16px; font-weight:700; color:#000; background:#fff;
-                 padding:6px 12px; border:1px solid #999; border-radius:6px;
-                 white-space:nowrap; }
+  #label-overlay {
+    position:absolute; left:0; top:0; right:0; bottom:0;
+    z-index:900; pointer-events:none; overflow:hidden;
+  }
+  #label-overlay .lab {
+    position:absolute; pointer-events:auto; cursor:grab; user-select:none;
+    transform:translate(-50%,-50%); white-space:nowrap; z-index:1001;
+    min-width:22px; min-height:22px; touch-action:none;
+  }
+  #label-overlay .lab.sel { outline:2px solid #c00000; }
+  .place-label { font-size:11px; font-weight:700; color:#000; padding:3px 5px; }
+  .country-label { font-size:15px; font-weight:700; color:#000; opacity:0.55; padding:3px 5px; }
+  .neighbor-label { font-size:11px; font-weight:700; color:#000; opacity:0.45; padding:3px 5px; }
+  .water-label { font-size:11px; font-weight:700; font-style:italic; color:#08519c; padding:3px 5px; }
+  .star-mark { font-size:28px; line-height:28px; color:#000; padding:6px 8px; }
+  .title-label { font-size:28px; font-weight:700; color:#000; background:#fff;
+                 padding:10px 18px; border:1px solid #999; border-radius:6px; }
 </style>
 </head>
 <body>
@@ -60,7 +62,9 @@
   <h2>LABELS</h2>
   <button class="mode" data-mode="move">Move label (drag)</button>
   <button class="mode" data-mode="addcity">Add label (click map)</button>
+  <button class="mode" data-mode="addtitle">Add title (click map)</button>
   <button class="mode" id="edit-text" style="margin-top:2px;">Edit text</button>
+  <button class="mode" id="make-title">Make title</button>
   <div style="display:flex;gap:3px;margin:4px 0;">
     <button class="mode" style="width:auto;padding:4px 7px;" id="nudge-l">←</button>
     <button class="mode" style="width:auto;padding:4px 7px;" id="nudge-r">→</button>
@@ -71,8 +75,10 @@
   <div id="cities"></div>
   <div class="hint">
     Paint: click a Turkish province.<br>
-    Move: drag a name, star, or title.<br>
-    Edit text: rename the selected item.<br>
+    Drag any name, star, or title to move it.<br>
+    Add title for a large heading.<br>
+    Make title turns the selected label into a heading.<br>
+    Double-click a label to rename it.<br>
     Wheel: zoom · drag map: pan
   </div>
   <div id="status"></div>
@@ -92,22 +98,31 @@ let selection = Object.assign({}, DATA.selection);
 let labels = (DATA.labels || []).map(c => Object.assign({}, c));
 let mode = "core";
 let selectedId = null;
-let unitsLayer, labelLayer;
+let unitsLayer;
+let overlayRoot;
 
 (function restore() {
   try {
     const s = JSON.parse(localStorage.getItem(STORE) || "null");
     if (!s) return;
     if (s.selection) selection = s.selection;
-    if (s.labels) {
-      const byId = {};
-      (DATA.labels || []).forEach(l => { byId[l.id] = Object.assign({}, l); });
-      s.labels.forEach(l => { byId[l.id] = Object.assign(byId[l.id] || {}, l); });
-      labels = Object.keys(byId).map(k => byId[k]);
-    }
+    if (s.labels) labels = s.labels.map(l => Object.assign({}, l));
     if (s.colors) colors = s.colors;
   } catch (e) {}
 })();
+
+function hasTitle() {
+  return labels.some(l => l.kind === "title" && l.on !== false);
+}
+function ensureTitleKind() {
+  if (hasTitle()) return;
+  const extras = labels.filter(l => String(l.id).indexOf("extra:") === 0 && l.on !== false);
+  if (extras.length) {
+    extras[extras.length - 1].kind = "title";
+    save();
+  }
+}
+ensureTitleKind();
 
 function save() {
   localStorage.setItem(STORE, JSON.stringify({selection, labels, colors}));
@@ -154,6 +169,10 @@ const map = L.map("map", {
 });
 map.fitBounds(DATA.bounds, {padding: [8, 8]});
 
+overlayRoot = document.createElement("div");
+overlayRoot.id = "label-overlay";
+map.getContainer().appendChild(overlayRoot);
+
 L.geoJSON(DATA.neighbors, {
   interactive: false,
   style: {fillColor: "#eeeeee", fillOpacity: 1, color: "#777", weight: 0.7}
@@ -175,7 +194,8 @@ unitsLayer = L.geoJSON(DATA.units, {
     layer.bindTooltip(f.properties.label, {sticky: true, opacity: 0.95});
     layer.on("click", function(e) {
       L.DomEvent.stopPropagation(e);
-      if (mode === "addcity") { addCityAt(e.latlng); return; }
+      if (mode === "addcity") { addLabelAt(e.latlng, "city"); return; }
+      if (mode === "addtitle") { addLabelAt(e.latlng, "title"); return; }
       if (mode === "move") return;
       if (f.properties.country !== "TUR") {
         setStatus("Only Turkish provinces are coloured");
@@ -208,12 +228,6 @@ L.geoJSON(DATA.outlines, {
   style: {fill: false, color: "#000", weight: 1.5}
 }).addTo(map);
 
-map.createPane("labelsPane");
-map.getPane("labelsPane").style.zIndex = 650;
-map.getPane("labelsPane").style.pointerEvents = "auto";
-
-labelLayer = L.layerGroup().addTo(map);
-
 function kindClass(kind) {
   if (kind === "country") return "country-label";
   if (kind === "neighbor") return "neighbor-label";
@@ -223,13 +237,14 @@ function kindClass(kind) {
   return "place-label";
 }
 
-function addCityAt(ll) {
-  const name = window.prompt("Label text:");
+function addLabelAt(ll, kind) {
+  if (!hasTitle()) kind = "title";
+  const name = window.prompt(kind === "title" ? "Title text:" : "Label text:");
   if (!name) return;
   const n = labels.filter(l => String(l.id).indexOf("extra:") === 0).length + 1;
-  labels.push({id: "extra:" + n, kind: "city", text: name.trim(),
+  labels.push({id: "extra:" + n, kind: kind, text: name.trim(),
                lon: ll.lng, lat: ll.lat, on: true});
-  setStatus("Added " + name.trim());
+  setStatus(kind === "title" ? "Added large title" : "Added " + name.trim());
   selectedId = "extra:" + n;
   renderCityList();
   refreshLabels();
@@ -247,7 +262,9 @@ function renderCityList() {
     const row = document.createElement("div");
     row.className = "cityrow";
     const lab = document.createElement("span");
-    lab.textContent = c.kind === "star" ? ("★ " + c.text) : c.text;
+    lab.textContent = c.kind === "star" ? ("★ " + c.text)
+      : c.kind === "title" ? ("Title: " + c.text)
+      : c.text;
     lab.style.flex = "1";
     lab.style.cursor = "pointer";
     lab.onclick = () => { selectedId = c.id; refreshLabels(); renderCityList(); };
@@ -258,7 +275,9 @@ function renderCityList() {
       const i = labels.indexOf(c);
       if (i >= 0) labels.splice(i, 1);
       if (selectedId === c.id) selectedId = null;
-      setStatus("Dropped " + c.text);
+      setStatus(c.kind === "title"
+        ? "Dropped title. Click Add title, then click the map."
+        : "Dropped " + c.text);
       renderCityList();
       refreshLabels();
       save();
@@ -272,50 +291,86 @@ function renderCityList() {
     : "(none selected)";
 }
 
+function placeOverlay(el, s) {
+  const pt = map.latLngToContainerPoint([s.lat, s.lon]);
+  el.style.left = pt.x + "px";
+  el.style.top = pt.y + "px";
+}
+
 function refreshLabels() {
-  labelLayer.clearLayers();
+  overlayRoot.innerHTML = "";
   labels.forEach(s => {
     if (s.on === false) return;
-    const shown = s.kind === "star" ? "★" : String(s.text).replace(/</g, "");
-    const cls = kindClass(s.kind) + (s.id === selectedId ? " sel" : "");
-    const sz = s.kind === "star" ? [28, 28]
-             : s.kind === "title" ? [Math.max(280, shown.length * 10), 36]
-             : [Math.max(28, shown.length * 8), 22];
-    const icon = L.divIcon({
-      className: "label-icon",
-      html: '<div class="label-hit ' + cls + '">' + shown + "</div>",
-      iconSize: sz,
-      iconAnchor: [sz[0] / 2, sz[1] / 2]
-    });
-    const mk = L.marker([s.lat, s.lon], {
-      icon: icon,
-      draggable: true,
-      autoPan: false,
-      pane: "labelsPane",
-      bubblingMouseEvents: false,
-      zIndexOffset: (s.kind === "title" || s.kind === "star") ? 2000 : 500
-    });
-    mk.on("mousedown", function(e) { L.DomEvent.stopPropagation(e); });
-    mk.on("click", function(e) {
-      L.DomEvent.stopPropagation(e);
+    const el = document.createElement("div");
+    el.className = "lab " + kindClass(s.kind) + (s.id === selectedId ? " sel" : "");
+    el.textContent = s.kind === "star" ? "★" : s.text;
+    el.title = s.kind === "star" ? "Star (drag to move)" : "Drag to move · double-click to edit";
+    overlayRoot.appendChild(el);
+    placeOverlay(el, s);
+    L.DomEvent.disableClickPropagation(el);
+    L.DomEvent.disableScrollPropagation(el);
+
+    el.addEventListener("mousedown", function(e) {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      L.DomEvent.stop(e);
       selectedId = s.id;
       mode = "move";
       document.querySelectorAll(".mode").forEach(b => {
         b.classList.toggle("on", b.getAttribute("data-mode") === "move");
       });
-      setStatus("Selected " + s.text + " — drag or use arrows");
+      setStatus("Selected " + s.text + " — drag, or Edit text");
       renderCityList();
+      document.querySelectorAll("#label-overlay .lab").forEach(n => n.classList.remove("sel"));
+      el.classList.add("sel");
+
+      const origin = map.latLngToContainerPoint([s.lat, s.lon]);
+      const dx0 = e.clientX, dy0 = e.clientY;
+      map.dragging.disable();
+      el.style.cursor = "grabbing";
+
+      function onMove(ev) {
+        const pt = L.point(origin.x + ev.clientX - dx0, origin.y + ev.clientY - dy0);
+        const ll = map.containerPointToLatLng(pt);
+        s.lat = ll.lat;
+        s.lon = ll.lng;
+        placeOverlay(el, s);
+      }
+      function onUp() {
+        document.removeEventListener("mousemove", onMove);
+        document.removeEventListener("mouseup", onUp);
+        map.dragging.enable();
+        el.style.cursor = "grab";
+        save();
+        renderCityList();
+      }
+      document.addEventListener("mousemove", onMove);
+      document.addEventListener("mouseup", onUp);
     });
-    mk.on("dragend", function() {
-      const ll = mk.getLatLng();
-      s.lat = ll.lat; s.lon = ll.lng;
-      selectedId = s.id;
-      save();
-      renderCityList();
+
+    el.addEventListener("dblclick", function(e) {
+      e.preventDefault();
+      e.stopPropagation();
+      const neu = window.prompt("New text:", s.text || "");
+      if (neu && neu.trim()) {
+        s.text = neu.trim();
+        el.textContent = s.kind === "star" ? "★" : s.text;
+        save();
+        renderCityList();
+        setStatus("Renamed to " + s.text);
+      }
     });
-    mk.addTo(labelLayer);
   });
 }
+
+map.on("move zoom zoomend moveend viewreset", function() {
+  const kids = overlayRoot ? overlayRoot.children : [];
+  const vis = labels.filter(s => s.on !== false);
+  for (let i = 0; i < kids.length && i < vis.length; i++) {
+    placeOverlay(kids[i], vis[i]);
+  }
+});
 
 function nudge(dx, dy) {
   const it = labels.find(l => l.id === selectedId);
@@ -328,7 +383,8 @@ function nudge(dx, dy) {
 }
 
 map.on("click", function(e) {
-  if (mode === "addcity") addCityAt(e.latlng);
+  if (mode === "addcity") addLabelAt(e.latlng, "city");
+  if (mode === "addtitle") addLabelAt(e.latlng, "title");
 });
 
 document.querySelectorAll(".mode").forEach(btn => {
@@ -339,6 +395,7 @@ document.querySelectorAll(".mode").forEach(btn => {
     document.querySelectorAll(".mode").forEach(b => b.classList.remove("on"));
     btn.classList.add("on");
     setStatus(mode === "addcity" ? "Click the map to place a label"
+            : mode === "addtitle" ? "Click the map to place a large title"
             : mode === "move" ? "Drag a label or use arrows"
             : "Click a region to paint");
   };
@@ -359,6 +416,16 @@ document.getElementById("edit-text").onclick = function(e) {
     renderCityList();
     setStatus("Renamed to " + it.text);
   }
+};
+document.getElementById("make-title").onclick = function(e) {
+  if (e) e.stopPropagation();
+  const it = labels.find(l => l.id === selectedId);
+  if (!it) { setStatus("Select the small label first, then Make title"); return; }
+  it.kind = "title";
+  save();
+  refreshLabels();
+  renderCityList();
+  setStatus(it.text + " is now a large title");
 };
 
 function applyColors() {
