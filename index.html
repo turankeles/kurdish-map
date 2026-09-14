@@ -31,21 +31,21 @@
   }
   .box { display:inline-block; width:13px; height:13px; border:1px solid #333; margin-right:4px; }
   .leaflet-container { background:#fff; }
-  .leaflet-div-icon { background:transparent; border:none; }
-  .place-label { font-size:11px; font-weight:700; color:#000; white-space:nowrap;
-                 transform:translate(-50%,-50%); }
-  .place-label.sel { background:#ffffcc; outline:1px solid #c00000; padding:1px 3px; }
+  .leaflet-div-icon { background:transparent !important; border:none !important; }
+  .label-hit { pointer-events:auto; cursor:grab; display:inline-block; }
+  .place-label { font-size:11px; font-weight:700; color:#000; white-space:nowrap; padding:2px 4px; }
+  .place-label.sel { background:#ffffcc; outline:1px solid #c00000; }
   .country-label { font-size:15px; font-weight:700; color:#000; opacity:0.55;
-                   white-space:nowrap; transform:translate(-50%,-50%); }
+                   white-space:nowrap; padding:2px 4px; }
   .neighbor-label { font-size:11px; font-weight:700; color:#000; opacity:0.45;
-                    white-space:nowrap; transform:translate(-50%,-50%); }
+                    white-space:nowrap; padding:2px 4px; }
   .water-label { font-size:11px; font-weight:700; font-style:italic; color:#08519c;
-                 white-space:nowrap; transform:translate(-50%,-50%); }
-  .star-mark { font-size:20px; line-height:20px; color:#000;
-               transform:translate(-50%,-50%); }
+                 white-space:nowrap; padding:2px 4px; }
+  .star-mark { font-size:22px; line-height:24px; color:#000; width:28px; height:28px;
+               text-align:center; }
   .title-label { font-size:16px; font-weight:700; color:#000; background:#fff;
-                 padding:5px 12px; border:1px solid #999; border-radius:6px;
-                 white-space:nowrap; transform:translate(-50%,-50%); }
+                 padding:6px 12px; border:1px solid #999; border-radius:6px;
+                 white-space:nowrap; }
 </style>
 </head>
 <body>
@@ -208,6 +208,10 @@ L.geoJSON(DATA.outlines, {
   style: {fill: false, color: "#000", weight: 1.5}
 }).addTo(map);
 
+map.createPane("labelsPane");
+map.getPane("labelsPane").style.zIndex = 650;
+map.getPane("labelsPane").style.pointerEvents = "auto";
+
 labelLayer = L.layerGroup().addTo(map);
 
 function kindClass(kind) {
@@ -233,9 +237,13 @@ function addCityAt(ll) {
 }
 
 function renderCityList() {
-  const box = document.getElementById("cities");
+    const box = document.getElementById("cities");
   box.innerHTML = "";
-  labels.forEach((c, i) => {
+  const shown = labels.slice().sort(function(a, b) {
+    const r = k => k === "title" ? 0 : k === "star" ? 1 : 2;
+    return r(a.kind) - r(b.kind);
+  });
+  shown.forEach((c) => {
     const row = document.createElement("div");
     row.className = "cityrow";
     const lab = document.createElement("span");
@@ -247,7 +255,8 @@ function renderCityList() {
     const del = document.createElement("button");
     del.textContent = "drop";
     del.onclick = () => {
-      labels.splice(i, 1);
+      const i = labels.indexOf(c);
+      if (i >= 0) labels.splice(i, 1);
       if (selectedId === c.id) selectedId = null;
       setStatus("Dropped " + c.text);
       renderCityList();
@@ -269,14 +278,24 @@ function refreshLabels() {
     if (s.on === false) return;
     const shown = s.kind === "star" ? "★" : String(s.text).replace(/</g, "");
     const cls = kindClass(s.kind) + (s.id === selectedId ? " sel" : "");
+    const sz = s.kind === "star" ? [28, 28]
+             : s.kind === "title" ? [Math.max(280, shown.length * 10), 36]
+             : [Math.max(28, shown.length * 8), 22];
     const icon = L.divIcon({
-      className: "",
-      html: '<div class="' + cls + '">' + shown + "</div>",
-      iconSize: [0, 0], iconAnchor: [0, 0]
+      className: "label-icon",
+      html: '<div class="label-hit ' + cls + '">' + shown + "</div>",
+      iconSize: sz,
+      iconAnchor: [sz[0] / 2, sz[1] / 2]
     });
     const mk = L.marker([s.lat, s.lon], {
-      icon: icon, draggable: true, autoPan: false
+      icon: icon,
+      draggable: true,
+      autoPan: false,
+      pane: "labelsPane",
+      bubblingMouseEvents: false,
+      zIndexOffset: (s.kind === "title" || s.kind === "star") ? 2000 : 500
     });
+    mk.on("mousedown", function(e) { L.DomEvent.stopPropagation(e); });
     mk.on("click", function(e) {
       L.DomEvent.stopPropagation(e);
       selectedId = s.id;
@@ -285,7 +304,6 @@ function refreshLabels() {
         b.classList.toggle("on", b.getAttribute("data-mode") === "move");
       });
       setStatus("Selected " + s.text + " — drag or use arrows");
-      refreshLabels();
       renderCityList();
     });
     mk.on("dragend", function() {
