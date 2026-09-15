@@ -47,6 +47,11 @@
                 padding:8px 10px; border:1px solid #999; border-radius:6px;
                 white-space:nowrap; line-height:1.45; text-align:left; }
   .legend-box .row { display:flex; align-items:center; gap:6px; }
+  #legend-float {
+    position:absolute; z-index:2500; left:166px; bottom:20px;
+    cursor:grab; user-select:none; touch-action:none;
+  }
+  #legend-float.sel { outline:2px solid #c00000; }
 </style>
 </head>
 <body>
@@ -74,7 +79,7 @@
   <div id="cities"></div>
   <div class="hint">
     Paint: click a Turkish province.<br>
-    Drag any name, star, title, or legend to move it.<br>
+    Drag the legend box to move it; double-click to rename it.<br>
     Add title for a large heading.<br>
     Make title turns the selected label into a heading.<br>
     Double-click a label or the legend to rename it.<br>
@@ -294,6 +299,10 @@ function renderCityList() {
     : "(none selected)";
 }
 
+function legendItem() {
+  return labels.find(l => l.kind === "legend" && l.on !== false) || null;
+}
+
 function fillLegend(el, s) {
   el.innerHTML = "";
   [["core", s.text || ""], ["periphery", s.peri || ""]].forEach(function(pair) {
@@ -306,6 +315,79 @@ function fillLegend(el, s) {
     row.appendChild(document.createTextNode(pair[1]));
     el.appendChild(row);
   });
+}
+
+function bindLegendDrag(el) {
+  el.addEventListener("mousedown", function(e) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const s = legendItem();
+    if (!s) return;
+    selectedId = s.id;
+    mode = "move";
+    document.querySelectorAll(".mode").forEach(b => {
+      b.classList.toggle("on", b.getAttribute("data-mode") === "move");
+    });
+    el.classList.add("sel");
+    setStatus("Selected legend — drag, or Edit text");
+    renderCityList();
+    const r = el.getBoundingClientRect();
+    const dx = e.clientX - r.left;
+    const dy = e.clientY - r.top;
+    el.style.cursor = "grabbing";
+    function onMove(ev) {
+      const x = Math.max(150, ev.clientX - dx);
+      const y = Math.max(0, ev.clientY - dy);
+      el.style.left = x + "px";
+      el.style.top = y + "px";
+      el.style.bottom = "auto";
+      s.x = x;
+      s.y = y;
+    }
+    function onUp() {
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", onUp);
+      el.style.cursor = "grab";
+      save();
+      renderCityList();
+    }
+    document.addEventListener("mousemove", onMove);
+    document.addEventListener("mouseup", onUp);
+  });
+  el.addEventListener("dblclick", function(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    const s = legendItem();
+    if (s) editItem(s);
+  });
+}
+
+function placeLegend() {
+  const s = legendItem();
+  let el = document.getElementById("legend-float");
+  if (!s) {
+    if (el) el.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "legend-float";
+    el.className = "legend-box";
+    document.body.appendChild(el);
+    bindLegendDrag(el);
+  }
+  el.className = "legend-box" + (s.id === selectedId ? " sel" : "");
+  fillLegend(el, s);
+  if (s.x != null && s.y != null) {
+    el.style.left = s.x + "px";
+    el.style.top = s.y + "px";
+    el.style.bottom = "auto";
+  } else {
+    el.style.left = "166px";
+    el.style.bottom = "20px";
+    el.style.top = "auto";
+  }
 }
 
 function editItem(it) {
@@ -338,10 +420,10 @@ function refreshLabels() {
   overlayRoot.innerHTML = "";
   labels.forEach(s => {
     if (s.on === false) return;
+    if (s.kind === "legend") return;
     const el = document.createElement("div");
     el.className = "lab " + kindClass(s.kind) + (s.id === selectedId ? " sel" : "");
-    if (s.kind === "legend") fillLegend(el, s);
-    else el.textContent = s.kind === "star" ? "★" : s.text;
+    el.textContent = s.kind === "star" ? "★" : s.text;
     el.title = s.kind === "star" ? "Star (drag to move)" : "Drag to move · double-click to edit";
     overlayRoot.appendChild(el);
     placeOverlay(el, s);
@@ -358,7 +440,7 @@ function refreshLabels() {
       document.querySelectorAll(".mode").forEach(b => {
         b.classList.toggle("on", b.getAttribute("data-mode") === "move");
       });
-      setStatus("Selected " + (s.kind === "legend" ? "legend" : s.text) + " — drag, or Edit text");
+      setStatus("Selected " + s.text + " — drag, or Edit text");
       renderCityList();
       document.querySelectorAll("#label-overlay .lab").forEach(n => n.classList.remove("sel"));
       el.classList.add("sel");
@@ -393,11 +475,12 @@ function refreshLabels() {
       editItem(s);
     });
   });
+  placeLegend();
 }
 
 map.on("move zoom zoomend moveend viewreset", function() {
   const kids = overlayRoot ? overlayRoot.children : [];
-  const vis = labels.filter(s => s.on !== false);
+  const vis = labels.filter(s => s.on !== false && s.kind !== "legend");
   for (let i = 0; i < kids.length && i < vis.length; i++) {
     placeOverlay(kids[i], vis[i]);
   }
@@ -406,7 +489,17 @@ map.on("move zoom zoomend moveend viewreset", function() {
 function nudge(dx, dy) {
   const it = labels.find(l => l.id === selectedId);
   if (!it) { setStatus("Select a label first"); return; }
-  const step = (it.kind === "title" || it.kind === "legend") ? 0.28 : 0.14;
+  if (it.kind === "legend") {
+    const el = document.getElementById("legend-float");
+    const x = (it.x != null ? it.x : 166) + dx * 16;
+    const y = (it.y != null ? it.y : (el ? el.getBoundingClientRect().top : 0)) - dy * 16;
+    it.x = Math.max(150, x);
+    it.y = Math.max(0, y);
+    save();
+    placeLegend();
+    return;
+  }
+  const step = it.kind === "title" ? 0.28 : 0.14;
   it.lon += dx * step;
   it.lat += dy * step;
   save();
